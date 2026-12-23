@@ -51,16 +51,16 @@
 
 ### 4.2 Lens
 
-| Parameter | VC-4K2 (default) | VC-4K2-L4 (optional) |
+| Parameter | VC-4K2 (default) | VC-4K2-L34 (optional) |
 |---|---|---|
-| Focal length | **2.8 mm**, fixed | **4.0 mm**, fixed |
+| Focal length | **2.8 mm**, fixed | **3.4 mm**, fixed |
 | Aperture | F1.6 | F1.6 |
 | Iris | Fixed | Fixed |
-| Focus | Fixed, 0.3 m to infinity | Fixed, 0.5 m to infinity |
-| **Viewing angle (diagonal)** | **95°** | **74.7°** |
-| Viewing angle (horizontal) | 87.1° | 67.2° |
-| Viewing angle (vertical) | 56.4° | 41.1° |
-| Distortion | ≤ 8% | ≤ 5% |
+| Focus | Fixed, 0.3 m to infinity | Fixed, 0.4 m to infinity |
+| **Viewing angle (diagonal)** | **95°** | **83.9°** |
+| Viewing angle (horizontal) | 87.1° | 76.1° |
+| Viewing angle (vertical) | 56.4° | 47.6° |
+| Distortion | ≤ 8% | ≤ 6% |
 
 > **Note on viewing angles.** The headline "viewing angle" printed on the
 > box and in most datasheets is the **diagonal** field of view. For

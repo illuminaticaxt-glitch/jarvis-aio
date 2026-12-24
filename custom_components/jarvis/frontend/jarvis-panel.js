@@ -1625,8 +1625,16 @@ const JARVIS3D = (function () {
       for (k2 = 0; k2 < opts.cameraCones.length; k2++) {
         ov = opts.cameraCones[k2];
         if (!ov.fp || ov.fp.length < 2) continue;
-        if (ov.surf && ov.surf.length >= 3) {
-          body += '<polygon class="iso-cam-cone" points="' + pp(ov.surf) + '" fill="rgba(0,242,254,0.05)" stroke="rgba(0,242,254,0.30)" stroke-width="0.6" stroke-linejoin="round" pointer-events="none"/>';
+        if (ov.surf && ov.surf.length) {
+          // Surface: one filled path (triangle fans + end cap), no stroke,
+          // so no mesh edges show between the fan triangles.
+          var sd = ov.surf.map(function (poly) {
+            return 'M' + poly.map(function (p) { var s = project(p, theta); return s[0].toFixed(1) + ',' + s[1].toFixed(1); }).join(' L') + ' Z';
+          }).join(' ');
+          body += '<path class="iso-cam-cone" d="' + sd + '" fill="rgba(0,242,254,0.05)" stroke="none" pointer-events="none"/>';
+        }
+        if (ov.rim && ov.rim.length >= 3) {
+          body += '<polygon class="iso-cam-cone" points="' + pp(ov.rim) + '" fill="none" stroke="rgba(0,242,254,0.30)" stroke-width="0.6" stroke-linejoin="round" pointer-events="none"/>';
         }
         body += '<polygon class="iso-cam-cone" points="' + pp(ov.fp) + '" fill="rgba(0,242,254,0.10)" stroke="rgba(0,242,254,0.55)" stroke-width="0.7" stroke-linejoin="round" pointer-events="none"/>';
       }
@@ -5597,13 +5605,17 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   // the first obstruction: a wall (within its z-range, skipping openings), the
   // footprint plane (planeZ), or the range cap (horizontal distance rangeFt).
   // Returns the 3D hit point in feet — the 3D form of _rayCast.
-  _rayCast3d(apex, theta, phi, walls, gaps, planeZ, rangeFt) {
+  _rayCast3d(apex, theta, phi, walls, gaps, planeZ, rangeFt, ceilZ) {
     const cf = Math.cos(phi), sf = Math.sin(phi);
     const d = [cf * Math.cos(theta), cf * Math.sin(theta), sf];
     const tMax = rangeFt / Math.max(cf, 0.05);
     let best = tMax;
     if (sf < -0.001) { // footprint plane (only when the ray goes down)
       const t = (planeZ - apex[2]) / sf;
+      if (t > 0.05 && t < best) best = t;
+    }
+    if (sf > 0.001 && ceilZ != null) { // ceiling plane (only when the ray goes up)
+      const t = (ceilZ - apex[2]) / sf;
       if (t > 0.05 && t < best) best = t;
     }
     const ex = apex[0] + tMax * cf * Math.cos(theta), ey = apex[1] + tMax * cf * Math.sin(theta);
@@ -5665,15 +5677,35 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         const a0 = (ang - hfov / 2) * Math.PI / 180, step = (hfov * Math.PI / 180) / N;
         const phiNear = Math.max(-89, Math.min(89, (tilt - vfov / 2) * Math.PI / 180));
         const phiFar = Math.max(-89, Math.min(89, (tilt + vfov / 2) * Math.PI / 180));
-        const near = [], far = [];
+        // Indoor: bound by the room ceiling. Outdoor: bound by the topmost
+        // storey's ceiling (roof plane) — otherwise the upper boundary ray
+        // flies off to the range cap and the cone looks like a wild sheet.
+        const ceilClip = indoor ? ceilZ : Math.max.apply(null, ORDER.map(fk => JARVIS3D.planZ(fk)[1]));
+        const near = [], far = [], farFloor = [];
         for (let i = 0; i <= N; i++) {
           const th = a0 + i * step;
-          near.push(this._rayCast3d(apex, th, phiNear, walls, gaps, planeZ, rng * FT));
-          far.push(this._rayCast3d(apex, th, phiFar, walls, gaps, planeZ, rng * FT));
+          near.push(this._rayCast3d(apex, th, phiNear, walls, gaps, planeZ, rng * FT, ceilClip));
+          far.push(this._rayCast3d(apex, th, phiFar, walls, gaps, planeZ, rng * FT, ceilClip));
+          farFloor.push(this._rayCast3d(apex, th, phiFar, walls, gaps, planeZ, rng * FT, null));
         }
-        const surf = [apex].concat(near, far.slice().reverse());
-        const fp = near.map(p => [p[0], p[1], planeZ + 0.1]).concat(far.slice().reverse().map(p => [p[0], p[1], planeZ + 0.1]));
-        if (fp.length >= 2) out.push({ surf, fp });
+        // Closed cone (frustum): lateral surface as triangle fans — bottom
+        // fan apex→near arc, top fan apex→far arc, plus the two side-edge
+        // triangles — and the end cap (near arc + far arc). One flat
+        // cross-section polygon looked like an open curtain; the fans
+        // wrap around the axis, so the cone reads as solid from any angle.
+        // `rim` (apex + near + far reversed) is kept for the outline stroke.
+        const tris = [];
+        for (let i = 0; i < N; i++) {
+          tris.push([apex, near[i], near[i + 1]]);
+          tris.push([apex, far[i + 1], far[i]]);
+        }
+        tris.push([apex, near[0], far[0]]);
+        tris.push([apex, far[N], near[N]]);
+        const cap = near.concat(far.slice().reverse());
+        // Footprint uses the unclipped far arc (floor intersection at range),
+        // not the ceiling-clipped surface arc.
+        const fp = near.map(p => [p[0], p[1], planeZ + 0.1]).concat(farFloor.slice().reverse().map(p => [p[0], p[1], planeZ + 0.1]));
+        if (fp.length >= 2) out.push({ surf: tris.concat([cap]), rim: [apex].concat(near, far.slice().reverse()), fp });
       });
     });
     const res = out.length ? out : null;

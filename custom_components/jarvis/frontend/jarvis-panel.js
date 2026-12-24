@@ -5574,7 +5574,13 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   // are vertical segments from the storey floor to its ceiling (_planZ), and
   // door/window openings pass rays whose z is inside the opening (door:
   // floor..+7ft, window: floor+3..+7ft) — the 3D analogue of the 2D gaps.
+  // Cached by plan fingerprint: _renderHouse3d runs on every drag frame, so
+  // rebuilding this per camera per frame froze the view.
   _house3dWalls3d(storeys) {
+    const planKey = JSON.stringify(this._getFloorPlan() || {}) + '|' + JSON.stringify(this._getFloorElements() || {});
+    const cacheKey = planKey + '|' + (storeys || []).join(',');
+    if (!this._walls3dCache) this._walls3dCache = {};
+    if (this._walls3dCache[cacheKey]) return this._walls3dCache[cacheKey];
     const FT = 0.2, walls = [], gaps = [];
     (storeys || []).forEach(fk => {
       const zr = _planZ(fk);
@@ -5582,7 +5588,9 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       (geo.walls || []).forEach(w => walls.push({ x0: w.x0 * FT, y0: w.y0 * FT, x1: w.x1 * FT, y1: w.y1 * FT, z0: zr[0], z1: zr[1] }));
       (geo.gaps || []).forEach(g => gaps.push({ x0: g.x0 * FT, y0: g.y0 * FT, x1: g.x1 * FT, y1: g.y1 * FT, z0: zr[0] + (g.kind === 'window' ? 3 : 0), z1: zr[0] + 7 }));
     });
-    return { walls, gaps };
+    const res = { walls, gaps };
+    this._walls3dCache[cacheKey] = res;
+    return res;
   }
 
   // 3D ray from apex in direction (theta horizontal, phi vertical, radians) to
@@ -5628,7 +5636,12 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   // their own storey floor; outdoor cameras footprint on the ground plane
   // (z=0) against every storey up to theirs. Returns { surf, fp } in feet.
   _house3dCameraCones(floor) {
-    const FT = 0.2, cams = this._getFloorCameras(), out = [];
+    const FT = 0.2, cams = this._getFloorCameras();
+    // Result depends only on cameras + saved plan + floor selection (not on
+    // theta/pitch), so cache it — _renderHouse3d runs on every drag frame.
+    const cacheKey = JSON.stringify(cams || {}) + '|' + JSON.stringify(this._getFloorPlan() || {}) + '|' + JSON.stringify(this._getFloorElements() || {}) + '|' + floor;
+    if (this._cones3dCache && this._cones3dCache.key === cacheKey) return this._cones3dCache.res;
+    const out = [];
     const ORDER = ['b', '1f', '2f', 'attic'];
     Object.keys(cams || {}).forEach(fk => {
       const mk = fk === 'bsmt' ? 'b' : fk;
@@ -5663,7 +5676,9 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         if (fp.length >= 2) out.push({ surf, fp });
       });
     });
-    return out.length ? out : null;
+    const res = out.length ? out : null;
+    this._cones3dCache = { key: cacheKey, res };
+    return res;
   }
 
   // Cone as an explicit point fan (apex + arc), clipped by walls via _rayCast —

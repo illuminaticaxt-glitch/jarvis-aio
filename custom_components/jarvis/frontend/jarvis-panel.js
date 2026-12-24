@@ -5593,7 +5593,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     const FT = 0.2, walls = [], gaps = [];
     (storeys || []).forEach(fk => {
       const zr = JARVIS3D.planZ(fk);
-      const geo = this._planGeometrySaved(fk);
+      const geo = this._planGeometrySaved(fk === 'b' ? 'bsmt' : fk);
       (geo.walls || []).forEach(w => walls.push({ x0: w.x0 * FT, y0: w.y0 * FT, x1: w.x1 * FT, y1: w.y1 * FT, z0: zr[0], z1: zr[1] }));
       (geo.gaps || []).forEach(g => gaps.push({ x0: g.x0 * FT, y0: g.y0 * FT, x1: g.x1 * FT, y1: g.y1 * FT, z0: zr[0] + (g.kind === 'window' ? 3 : 0), z1: zr[0] + 7 }));
     });
@@ -5665,7 +5665,6 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       const mk = fk === 'bsmt' ? 'b' : fk;
       if (floor && floor !== 'all' && mk !== floor) return;
       const zr = JARVIS3D.planZ(fk), floorZ = zr[0], ceilZ = zr[1];
-      const idx = ORDER.indexOf(mk);
       (cams[fk] || []).forEach(cam => {
         if (!cam || cam.x == null || cam.y == null) return;
         const ang = cam.angle != null ? cam.angle : 270;
@@ -5676,7 +5675,9 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         const apex = [cam.x * FT, cam.y * FT, Math.max(floorZ + 0.2, Math.min(floorZ + hFt, ceilZ - 0.2))];
         const indoor = cam.indoor !== false;
         const planeZ = indoor ? floorZ : 0;
-        const storeys = indoor ? [fk] : ORDER.filter((s, i) => i <= idx);
+        // Outdoor: ALL storeys — rays going up must be blocked by the floors
+        // above the camera too, not just the floors below it.
+        const storeys = indoor ? [fk] : ORDER.slice();
         const { walls, gaps } = this._house3dWalls3d(storeys);
         const vfov = this._camVfov(hfov);
         const N = Math.max(24, Math.round(hfov / 3));

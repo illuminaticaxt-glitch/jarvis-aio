@@ -1667,7 +1667,7 @@ const JARVIS3D = (function () {
     return [mnx - pad, mny - pad, (mxx - mnx) + 2 * pad, (mxy - mny) + 2 * pad];
   }
 
-  return { build: build, renderSVG: renderSVG, fixedBox: fixedBox, project: project, dims: { GW: GW, HW: HW, D: D, WALL: WALL, RIDGE: RIDGE } };
+  return { build: build, renderSVG: renderSVG, fixedBox: fixedBox, project: project, planZ: _planZ, dims: { GW: GW, HW: HW, D: D, WALL: WALL, RIDGE: RIDGE } };
 })();
 
 // Publish the geometry module as the header documents — window.JARVIS3D in the
@@ -5583,7 +5583,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     if (this._walls3dCache[cacheKey]) return this._walls3dCache[cacheKey];
     const FT = 0.2, walls = [], gaps = [];
     (storeys || []).forEach(fk => {
-      const zr = _planZ(fk);
+      const zr = JARVIS3D.planZ(fk);
       const geo = this._planGeometrySaved(fk);
       (geo.walls || []).forEach(w => walls.push({ x0: w.x0 * FT, y0: w.y0 * FT, x1: w.x1 * FT, y1: w.y1 * FT, z0: zr[0], z1: zr[1] }));
       (geo.gaps || []).forEach(g => gaps.push({ x0: g.x0 * FT, y0: g.y0 * FT, x1: g.x1 * FT, y1: g.y1 * FT, z0: zr[0] + (g.kind === 'window' ? 3 : 0), z1: zr[0] + 7 }));
@@ -5646,7 +5646,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     Object.keys(cams || {}).forEach(fk => {
       const mk = fk === 'bsmt' ? 'b' : fk;
       if (floor && floor !== 'all' && mk !== floor) return;
-      const zr = _planZ(fk), floorZ = zr[0], ceilZ = zr[1];
+      const zr = JARVIS3D.planZ(fk), floorZ = zr[0], ceilZ = zr[1];
       const idx = ORDER.indexOf(mk);
       (cams[fk] || []).forEach(cam => {
         if (!cam || cam.x == null || cam.y == null) return;

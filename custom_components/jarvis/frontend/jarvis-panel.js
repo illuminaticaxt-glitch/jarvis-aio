@@ -1626,15 +1626,16 @@ const JARVIS3D = (function () {
         ov = opts.cameraCones[k2];
         if (!ov.fp || ov.fp.length < 2) continue;
         if (ov.surf && ov.surf.length) {
-          // Surface: one filled path (triangle fans + end cap), no stroke,
-          // so no mesh edges show between the fan triangles.
+          // Mantle: one filled path (triangle fan apex → base ring), no
+          // stroke, so no mesh edges show between the fan triangles.
           var sd = ov.surf.map(function (poly) {
             return 'M' + poly.map(function (p) { var s = project(p, theta); return s[0].toFixed(1) + ',' + s[1].toFixed(1); }).join(' L') + ' Z';
           }).join(' ');
           body += '<path class="iso-cam-cone" d="' + sd + '" fill="rgba(0,242,254,0.05)" stroke="none" pointer-events="none"/>';
         }
-        if (ov.rim && ov.rim.length >= 3) {
-          body += '<polygon class="iso-cam-cone" points="' + pp(ov.rim) + '" fill="none" stroke="rgba(0,242,254,0.30)" stroke-width="0.6" stroke-linejoin="round" pointer-events="none"/>';
+        if (ov.base && ov.base.length >= 3) {
+          // Base (deckel): the clipped base ellipse — closes the cone.
+          body += '<polygon class="iso-cam-cone" points="' + pp(ov.base) + '" fill="rgba(0,242,254,0.10)" stroke="rgba(0,242,254,0.55)" stroke-width="0.7" stroke-linejoin="round" pointer-events="none"/>';
         }
         body += '<polygon class="iso-cam-cone" points="' + pp(ov.fp) + '" fill="rgba(0,242,254,0.10)" stroke="rgba(0,242,254,0.55)" stroke-width="0.7" stroke-linejoin="round" pointer-events="none"/>';
       }
@@ -5641,12 +5642,17 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   }
 
   // #676 + step 2: camera coverage cones for the 3D overlay as real 3D cones.
-  // Apex at floorZ + height (clamped under the ceiling), axis from aim + tilt,
-  // vertical FOV from 16:9. The near/far boundary sweeps (tilt ± vfov/2) are
-  // ray-cast in 3D against the saved walls, so the footprint is clipped by
-  // walls exactly like the 2D editor clips it. Indoor cameras footprint on
-  // their own storey floor; outdoor cameras footprint on the ground plane
-  // (z=0) against every storey up to theirs. Returns { surf, fp } in feet.
+  // A cone (Kegel): apex at floorZ + height (clamped under the ceiling),
+  // axis from aim + tilt, elliptical base at range h along the axis with
+  // semi-axes r = h·tan(φ) (φ = half-opening angle: hfov/2 horizontal,
+  // vfov/2 vertical). The mantle is the triangle fan apex → base ring and
+  // the base disc closes the cone; every ring ray is cast in 3D against the
+  // saved walls, so the cone ends at walls/floor/ceiling exactly where the
+  // view is blocked. The footprint is the frustum's floor intersection
+  // (near/far boundary sweeps projected to the floor). Indoor cameras
+  // footprint on their own storey floor; outdoor cameras on the ground
+  // plane (z=0) against every storey up to theirs.
+  // Returns { surf (mantle triangles), base (ring), fp } in feet.
   _house3dCameraCones(floor) {
     const FT = 0.2, cams = this._getFloorCameras();
     // Result depends only on cameras + saved plan + floor selection (not on
@@ -5681,31 +5687,39 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         // storey's ceiling (roof plane) — otherwise the upper boundary ray
         // flies off to the range cap and the cone looks like a wild sheet.
         const ceilClip = indoor ? ceilZ : Math.max.apply(null, ORDER.map(fk => JARVIS3D.planZ(fk)[1]));
-        const near = [], far = [], farFloor = [];
+        // Footprint: near + far boundary sweeps projected to the floor plane
+        // (far arc unclipped, so the footprint reaches the range, not the roof).
+        const near = [], farFloor = [];
         for (let i = 0; i <= N; i++) {
           const th = a0 + i * step;
           near.push(this._rayCast3d(apex, th, phiNear, walls, gaps, planeZ, rng * FT, ceilClip));
-          far.push(this._rayCast3d(apex, th, phiFar, walls, gaps, planeZ, rng * FT, ceilClip));
           farFloor.push(this._rayCast3d(apex, th, phiFar, walls, gaps, planeZ, rng * FT, null));
         }
-        // Closed cone (frustum): lateral surface as triangle fans — bottom
-        // fan apex→near arc, top fan apex→far arc, plus the two side-edge
-        // triangles — and the end cap (near arc + far arc). One flat
-        // cross-section polygon looked like an open curtain; the fans
-        // wrap around the axis, so the cone reads as solid from any angle.
-        // `rim` (apex + near + far reversed) is kept for the outline stroke.
-        const tris = [];
-        for (let i = 0; i < N; i++) {
-          tris.push([apex, near[i], near[i + 1]]);
-          tris.push([apex, far[i + 1], far[i]]);
-        }
-        tris.push([apex, near[0], far[0]]);
-        tris.push([apex, far[N], near[N]]);
-        const cap = near.concat(far.slice().reverse());
-        // Footprint uses the unclipped far arc (floor intersection at range),
-        // not the ceiling-clipped surface arc.
         const fp = near.map(p => [p[0], p[1], planeZ + 0.1]).concat(farFloor.slice().reverse().map(p => [p[0], p[1], planeZ + 0.1]));
-        if (fp.length >= 2) out.push({ surf: tris.concat([cap]), rim: [apex].concat(near, far.slice().reverse()), fp });
+        // Cone: apex + elliptical base at range h along the axis.
+        // Half-opening angle φ = arctan(r/h) → r = h·tan(φ).
+        const angRad = ang * Math.PI / 180, tiltRad = tilt * Math.PI / 180;
+        const axis = [Math.cos(tiltRad) * Math.cos(angRad), Math.cos(tiltRad) * Math.sin(angRad), Math.sin(tiltRad)];
+        const hLen = rng * FT;
+        const rH = hLen * Math.tan(hfov / 2 * Math.PI / 180);
+        const rV = hLen * Math.tan(vfov / 2 * Math.PI / 180);
+        const u = [-Math.sin(angRad), Math.cos(angRad), 0]; // horizontal, ⊥ axis
+        const v = [axis[1] * u[2] - axis[2] * u[1], axis[2] * u[0] - axis[0] * u[2], axis[0] * u[1] - axis[1] * u[0]]; // axis × u
+        const C = [apex[0] + axis[0] * hLen, apex[1] + axis[1] * hLen, apex[2] + axis[2] * hLen];
+        const M = Math.max(28, Math.round(hfov / 3));
+        const ring = [];
+        for (let i = 0; i < M; i++) {
+          const th = (i / M) * Math.PI * 2, ct = Math.cos(th), st = Math.sin(th);
+          const P = [C[0] + rH * ct * u[0] + rV * st * v[0], C[1] + rH * ct * u[1] + rV * st * v[1], C[2] + rH * ct * u[2] + rV * st * v[2]];
+          const dx = P[0] - apex[0], dy = P[1] - apex[1], dz = P[2] - apex[2];
+          // Cast the ring ray; walls/floor/ceiling clip the base where the
+          // view is blocked, so the cone ends exactly at the obstruction.
+          ring.push(this._rayCast3d(apex, Math.atan2(dy, dx), Math.atan2(dz, Math.hypot(dx, dy)), walls, gaps, planeZ, Math.hypot(dx, dy), ceilClip));
+        }
+        // Mantle: triangle fan apex → base ring (the cone's lateral surface).
+        const tris = [];
+        for (let i = 0; i < M; i++) tris.push([apex, ring[i], ring[(i + 1) % M]]);
+        if (fp.length >= 2 && ring.length >= 3) out.push({ surf: tris, base: ring, fp });
       });
     });
     const res = out.length ? out : null;

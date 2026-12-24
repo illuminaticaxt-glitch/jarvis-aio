@@ -1616,18 +1616,19 @@ const JARVIS3D = (function () {
       body += '<circle class="lamp-hit" data-room="' + esc(lp.room) + '" cx="' + lq[0].toFixed(1) + '" cy="' + lq[1].toFixed(1) + '" r="9" fill="transparent" pointer-events="all" style="cursor:help">'
             + '<title>' + esc((lp.names.length ? lp.names.length + (lp.names.length > 1 ? ' lights on' : ' light on') + ':\n• ' + lp.names.join('\n• ') : 'Lights on') + '\n(click for controls)') + '</title></circle>';
     }
-    // #676: Residence overlay — floor-plan camera coverage cones and device pins
-    // projected onto each item's storey floor plane, so they rotate WITH the model
-    // (fixed leader lines were retired because they can't anchor on a rotatable
-    // model). Coords arrive in feet; z comes from the storey's FLOOR_Z via _planZ.
-    var ov, k2, oz, opoly;
+    // #676 + step 2: Residence overlay — camera coverage cones (3D surface +
+    // floor footprint, computed in _house3dCameraCones from height/tilt/FOV)
+    // and device pins, all rotating WITH the model (fixed leader lines were
+    // retired because they can't anchor on a rotatable model). Coords in feet.
+    var ov, k2;
     if (opts.cameraCones && opts.cameraCones.length) {
       for (k2 = 0; k2 < opts.cameraCones.length; k2++) {
         ov = opts.cameraCones[k2];
-        if (!ov.pts || ov.pts.length < 2) continue;
-        oz = _planZ(ov.floor)[0] + 0.4;
-        opoly = ov.pts.map(function (p) { return [p[0], p[1], oz]; });
-        body += '<polygon class="iso-cam-cone" points="' + pp(opoly) + '" fill="rgba(0,242,254,0.10)" stroke="rgba(0,242,254,0.55)" stroke-width="0.7" stroke-linejoin="round" pointer-events="none"/>';
+        if (!ov.fp || ov.fp.length < 2) continue;
+        if (ov.surf && ov.surf.length >= 3) {
+          body += '<polygon class="iso-cam-cone" points="' + pp(ov.surf) + '" fill="rgba(0,242,254,0.05)" stroke="rgba(0,242,254,0.30)" stroke-width="0.6" stroke-linejoin="round" pointer-events="none"/>';
+        }
+        body += '<polygon class="iso-cam-cone" points="' + pp(ov.fp) + '" fill="rgba(0,242,254,0.10)" stroke="rgba(0,242,254,0.55)" stroke-width="0.7" stroke-linejoin="round" pointer-events="none"/>';
       }
     }
     if (opts.devicePins && opts.devicePins.length) {
@@ -4845,7 +4846,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       const a = this._openingAnchorRooms(rooms, e);
       if (!a) return;
       const ow = e.w || 20;
-      gaps.push({ x0: a.x - a.ux * ow / 2, y0: a.y - a.uy * ow / 2, x1: a.x + a.ux * ow / 2, y1: a.y + a.uy * ow / 2 });
+      gaps.push({ x0: a.x - a.ux * ow / 2, y0: a.y - a.uy * ow / 2, x1: a.x + a.ux * ow / 2, y1: a.y + a.uy * ow / 2, kind: e.type });
     });
     return { walls, gaps };
   }
@@ -5563,20 +5564,103 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     return out.length ? out : null;
   }
 
-  // #676: camera coverage cones for the 3D overlay — each floor_plan_cameras entry
-  // ray-cast against the SAVED floor geometry (so the cone is clipped by walls the
-  // same way the 2D editor clips it), then converted to feet and placed on the
-  // storey floor plane by renderSVG.
+  // Vertical FOV from the horizontal FOV + 16:9 sensor aspect (same aspect math
+  // the FOV help uses for the diagonal): tan(v/2) = tan(h/2) * 9/16.
+  _camVfov(hfov) {
+    return 2 * Math.atan(Math.tan((hfov * Math.PI / 180) / 2) * 9 / 16) * 180 / Math.PI;
+  }
+
+  // 3D wall list (feet) for the given storeys, from the SAVED geometry: walls
+  // are vertical segments from the storey floor to its ceiling (_planZ), and
+  // door/window openings pass rays whose z is inside the opening (door:
+  // floor..+7ft, window: floor+3..+7ft) — the 3D analogue of the 2D gaps.
+  _house3dWalls3d(storeys) {
+    const FT = 0.2, walls = [], gaps = [];
+    (storeys || []).forEach(fk => {
+      const zr = _planZ(fk);
+      const geo = this._planGeometrySaved(fk);
+      (geo.walls || []).forEach(w => walls.push({ x0: w.x0 * FT, y0: w.y0 * FT, x1: w.x1 * FT, y1: w.y1 * FT, z0: zr[0], z1: zr[1] }));
+      (geo.gaps || []).forEach(g => gaps.push({ x0: g.x0 * FT, y0: g.y0 * FT, x1: g.x1 * FT, y1: g.y1 * FT, z0: zr[0] + (g.kind === 'window' ? 3 : 0), z1: zr[0] + 7 }));
+    });
+    return { walls, gaps };
+  }
+
+  // 3D ray from apex in direction (theta horizontal, phi vertical, radians) to
+  // the first obstruction: a wall (within its z-range, skipping openings), the
+  // footprint plane (planeZ), or the range cap (horizontal distance rangeFt).
+  // Returns the 3D hit point in feet — the 3D form of _rayCast.
+  _rayCast3d(apex, theta, phi, walls, gaps, planeZ, rangeFt) {
+    const cf = Math.cos(phi), sf = Math.sin(phi);
+    const d = [cf * Math.cos(theta), cf * Math.sin(theta), sf];
+    const tMax = rangeFt / Math.max(cf, 0.05);
+    let best = tMax;
+    if (sf < -0.001) { // footprint plane (only when the ray goes down)
+      const t = (planeZ - apex[2]) / sf;
+      if (t > 0.05 && t < best) best = t;
+    }
+    const ex = apex[0] + tMax * cf * Math.cos(theta), ey = apex[1] + tMax * cf * Math.sin(theta);
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      const ip = this._segIntersect(apex[0], apex[1], ex, ey, w.x0, w.y0, w.x1, w.y1);
+      if (!ip) continue;
+      const t = Math.hypot(ip.x - apex[0], ip.y - apex[1]) / Math.max(cf, 0.05);
+      if (t <= 0.05 || t >= best) continue;
+      const z = apex[2] + t * sf;
+      if (z < w.z0 || z > w.z1) continue;
+      let inOpening = false; // door/window: pass through inside the opening's z-range
+      for (let gi = 0; gi < gaps.length; gi++) {
+        const g = gaps[gi];
+        if (ip.x >= Math.min(g.x0, g.x1) - 0.5 && ip.x <= Math.max(g.x0, g.x1) + 0.5 &&
+            ip.y >= Math.min(g.y0, g.y1) - 0.5 && ip.y <= Math.max(g.y0, g.y1) + 0.5 &&
+            z >= g.z0 && z <= g.z1) { inOpening = true; break; }
+      }
+      if (inOpening) continue;
+      best = t;
+    }
+    return [apex[0] + best * d[0], apex[1] + best * d[1], apex[2] + best * d[2]];
+  }
+
+  // #676 + step 2: camera coverage cones for the 3D overlay as real 3D cones.
+  // Apex at floorZ + height (clamped under the ceiling), axis from aim + tilt,
+  // vertical FOV from 16:9. The near/far boundary sweeps (tilt ± vfov/2) are
+  // ray-cast in 3D against the saved walls, so the footprint is clipped by
+  // walls exactly like the 2D editor clips it. Indoor cameras footprint on
+  // their own storey floor; outdoor cameras footprint on the ground plane
+  // (z=0) against every storey up to theirs. Returns { surf, fp } in feet.
   _house3dCameraCones(floor) {
     const FT = 0.2, cams = this._getFloorCameras(), out = [];
+    const ORDER = ['b', '1f', '2f', 'attic'];
     Object.keys(cams || {}).forEach(fk => {
       const mk = fk === 'bsmt' ? 'b' : fk;
       if (floor && floor !== 'all' && mk !== floor) return;
-      const geo = this._planGeometrySaved(fk);
+      const zr = _planZ(fk), floorZ = zr[0], ceilZ = zr[1];
+      const idx = ORDER.indexOf(mk);
       (cams[fk] || []).forEach(cam => {
         if (!cam || cam.x == null || cam.y == null) return;
-        const pts = this._conePointsEditor(cam, geo).map(p => [p[0] * FT, p[1] * FT]);
-        if (pts.length >= 2) out.push({ pts, floor: fk });
+        const ang = cam.angle != null ? cam.angle : 270;
+        const hfov = cam.fov != null ? cam.fov : 90;
+        const rng = Math.max(cam.range != null ? cam.range : 55, 5);
+        const tilt = Math.max(-60, Math.min(30, cam.tilt != null ? cam.tilt : 0));
+        const hFt = (cam.height != null ? cam.height : 43) * FT;
+        const apex = [cam.x * FT, cam.y * FT, Math.max(floorZ + 0.2, Math.min(floorZ + hFt, ceilZ - 0.2))];
+        const indoor = cam.indoor !== false;
+        const planeZ = indoor ? floorZ : 0;
+        const storeys = indoor ? [fk] : ORDER.filter((s, i) => i <= idx);
+        const { walls, gaps } = this._house3dWalls3d(storeys);
+        const vfov = this._camVfov(hfov);
+        const N = Math.max(24, Math.round(hfov / 3));
+        const a0 = (ang - hfov / 2) * Math.PI / 180, step = (hfov * Math.PI / 180) / N;
+        const phiNear = Math.max(-89, Math.min(89, (tilt - vfov / 2) * Math.PI / 180));
+        const phiFar = Math.max(-89, Math.min(89, (tilt + vfov / 2) * Math.PI / 180));
+        const near = [], far = [];
+        for (let i = 0; i <= N; i++) {
+          const th = a0 + i * step;
+          near.push(this._rayCast3d(apex, th, phiNear, walls, gaps, planeZ, rng * FT));
+          far.push(this._rayCast3d(apex, th, phiFar, walls, gaps, planeZ, rng * FT));
+        }
+        const surf = [apex].concat(near, far.slice().reverse());
+        const fp = near.map(p => [p[0], p[1], planeZ + 0.1]).concat(far.slice().reverse().map(p => [p[0], p[1], planeZ + 0.1]));
+        if (fp.length >= 2) out.push({ surf, fp });
       });
     });
     return out.length ? out : null;
@@ -5614,7 +5698,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       const a = this._openingAnchorRooms(rooms, e);
       if (!a) return;
       const ow = e.w || 20;
-      gaps.push({ x0: a.x - a.ux * ow / 2, y0: a.y - a.uy * ow / 2, x1: a.x + a.ux * ow / 2, y1: a.y + a.uy * ow / 2 });
+      gaps.push({ x0: a.x - a.ux * ow / 2, y0: a.y - a.uy * ow / 2, x1: a.x + a.ux * ow / 2, y1: a.y + a.uy * ow / 2, kind: e.type });
     });
     return { walls, gaps };
   }

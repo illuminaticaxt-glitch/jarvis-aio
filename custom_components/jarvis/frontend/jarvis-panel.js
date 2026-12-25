@@ -1741,6 +1741,14 @@ class JarvisPanel extends HTMLElement {
       const _em = window.localStorage.getItem('jarvis_fp_edit_mode');
       this._fpEditMode = _em === null ? window.localStorage.getItem('jarvis_fp_pan_mode') === '0' : _em === '1';  // default Pan; migrate legacy pan='0' -> edit active
     } catch (_) {}
+    // Ghost floors in the editor: which neighbouring floor's outline shows as a
+    // dashed reference while drawing walls — 'below' (red, legacy), 'above'
+    // (orange), 'both', or 'off'. Default 'below' keeps current behaviour.
+    this._fpGhost = 'below';
+    try {
+      const _gh = window.localStorage.getItem('jarvis_fp_ghost');
+      if (['below', 'above', 'both', 'off'].indexOf(_gh) >= 0) this._fpGhost = _gh;
+    } catch (_) {}
     this._pendingRender = false;   // owed full render deferred during editing
     this._lastLogSig = null;       // signature of currently-rendered log
     this._lastLogFilter = null;    // filter the log was last rendered under
@@ -4638,6 +4646,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   _setProperty(pts) { this._editingProperty = pts; }
   _propPathD(pts) { return pts.map((p, k) => (k ? 'L' : 'M') + p[0] + ' ' + p[1]).join(' ') + ' Z'; }
   _floorBelow(floor) { return ({ 'attic': '2f', '2f': '1f', '1f': 'bsmt' })[floor] || null; }
+  _floorAbove(floor) { return ({ 'bsmt': '1f', '1f': '2f', '2f': 'attic' })[floor] || null; }
 
   // ---------- opening anchors: a window/door sits on a wall EDGE ----------
   // An opening anchors to an edge of a room's polygon — or, with no room
@@ -6202,6 +6211,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         (_fpLocked ? '🔒' : '🔓') + '</button>'
       + '<button class="ctrl" id="fp-zoom-fit" style="padding:4px 10px;font-size:9px;">\u2922 Fit</button>'
       + '<button class="ctrl' + (this._fpEditMode ? ' warn' : '') + '" id="fp-pan-mode" style="padding:4px 10px;font-size:9px;" title="Edit mode: ON (orange) = drag moves rooms/zones/cameras \u00b7 OFF = Pan mode (drag pans the map, click selects)">\u270d Edit</button>'
+      + '<label style="display:flex;align-items:center;gap:5px;font-family:var(--font-mono);font-size:9px;color:var(--text-dim);letter-spacing:0.08em;" title="Show the floor below (red) and/or above (orange) as a dashed outline reference while drawing walls">GHOST'
+        + '<select class="ctrl" id="fp-ghost-mode" style="padding:4px 6px;font-size:9px;">' + this._optsLabeled([['below', '\u2193 Below'], ['above', '\u2191 Above'], ['both', '\u2193\u2191 Both'], ['off', 'Off']], this._fpGhost) + '</select></label>'
       + '<span style="font-size:9px;color:var(--text-faint);font-family:var(--font-mono);">scroll to zoom · drag empty space to pan · ✍ Edit (orange) = move objects</span></div>';
     html += '<div class="fp-editor-canvas" id="fp-editor-canvas">';
     html += this._renderEditableSVG(plan, floor);
@@ -7234,19 +7245,30 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       }
     }
 
-    // Ghost of the floor directly below — a red footprint reference so this floor's
-    // rooms can be kept within it (v7.94.0). Enclosed rooms only (not outdoor zones).
-    var _below = this._floorBelow(floor), _belowRooms = [];
-    if (_below) { try { _belowRooms = ((this._getEditingPlan()[_below] || {}).rooms || []).filter(function (r) { return r.type !== 'outdoor'; }); } catch (_) { _belowRooms = []; } }
-    if (_belowRooms.length) {
+    // Ghosts of neighbouring floors — dashed footprint references so this floor's
+    // rooms can be kept aligned with the floor below (red) and/or above (orange)
+    // while drawing walls (v7.94.0 below; above/both toggle added later).
+    // Enclosed rooms only (not outdoor zones). Drawn above first, below on top.
+    var _ghostList = [];
+    if (['below', 'above', 'both', 'off'].indexOf(this._fpGhost) < 0) this._fpGhost = 'below';
+    if (this._fpGhost !== 'off') {
+      var _gAbove = this._floorAbove(floor), _gBelow = this._floorBelow(floor);
+      if ((this._fpGhost === 'above' || this._fpGhost === 'both') && _gAbove) _ghostList.push({ key: _gAbove, dir: 'above' });
+      if ((this._fpGhost === 'below' || this._fpGhost === 'both') && _gBelow) _ghostList.push({ key: _gBelow, dir: 'below' });
+    }
+    _ghostList.forEach(function (g) {
+      var _gRooms = [];
+      try { _gRooms = ((this._getEditingPlan()[g.key] || {}).rooms || []).filter(function (r) { return r.type !== 'outdoor'; }); } catch (_) { _gRooms = []; }
+      if (!_gRooms.length) return;
       var _gbx = 1e9, _gby = 1e9;
-      _belowRooms.forEach(function (r) {
+      _gRooms.forEach(function (r) {
         var gp = (r.points && r.points.length >= 3) ? r.points : [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]];
         gp.forEach(function (p) { if (p[0] < _gbx) _gbx = p[0]; if (p[1] < _gby) _gby = p[1]; });
-        svg += '<path d="' + gp.map(function (p, k) { return (k ? 'L' : 'M') + p[0] + ' ' + p[1]; }).join(' ') + ' Z" fill="none" stroke="rgba(255,90,90,0.45)" stroke-width="1" stroke-dasharray="4 3" pointer-events="none"/>';
+        svg += '<path d="' + gp.map(function (p, k) { return (k ? 'L' : 'M') + p[0] + ' ' + p[1]; }).join(' ') + ' Z" fill="none" stroke="' + (g.dir === 'above' ? 'rgba(255,170,60,0.45)' : 'rgba(255,90,90,0.45)') + '" stroke-width="1" stroke-dasharray="' + (g.dir === 'above' ? '6 3' : '4 3') + '" pointer-events="none"/>';
       });
-      svg += '<text x="' + _gbx.toFixed(1) + '" y="' + (_gby - 3).toFixed(1) + '" fill="rgba(255,120,120,0.85)" font-size="5" font-family="JetBrains Mono, monospace" pointer-events="none">\u2193 ' + _below.toUpperCase() + ' BELOW (stay within)</text>';
-    }
+      var _gly = (g.dir === 'above' && _ghostList.length > 1) ? _gby - 10 : _gby - 3;
+      svg += '<text x="' + _gbx.toFixed(1) + '" y="' + _gly.toFixed(1) + '" fill="' + (g.dir === 'above' ? 'rgba(255,190,90,0.9)' : 'rgba(255,120,120,0.85)') + '" font-size="5" font-family="JetBrains Mono, monospace" pointer-events="none">' + (g.dir === 'above' ? '\u2191 ' : '\u2193 ') + g.key.toUpperCase() + (g.dir === 'above' ? ' ABOVE' : ' BELOW (stay within)') + '</text>';
+    }.bind(this));
 
     // Rooms
     for (let i = 0; i < (floorData.rooms || []).length; i++) {
@@ -10775,6 +10797,13 @@ ${this._renderExcludedEntities(d)}
       try { window.localStorage.setItem('jarvis_fp_edit_mode', this._fpEditMode ? '1' : '0'); } catch (_) {}
       this._rerenderFloorEditor();
       this._toast(this._fpEditMode ? 'Edit mode: drag moves objects' : 'Pan mode: drag pans the map, click selects', 'ok');
+    });
+    // Ghost-floor reference (below red / above orange / both / off) — persisted.
+    const fpGhost = this.shadowRoot.querySelector("#fp-ghost-mode");
+    if (fpGhost) fpGhost.addEventListener("change", () => {
+      this._fpGhost = fpGhost.value;
+      try { window.localStorage.setItem('jarvis_fp_ghost', this._fpGhost); } catch (_) {}
+      this._rerenderFloorEditor();
     });
     // Collapsible side sections persist their open state.
     this.shadowRoot.querySelectorAll('.fp-side-sec').forEach(d => {

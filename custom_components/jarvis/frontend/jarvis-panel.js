@@ -1625,19 +1625,29 @@ const JARVIS3D = (function () {
       for (k2 = 0; k2 < opts.cameraCones.length; k2++) {
         ov = opts.cameraCones[k2];
         if (!ov.fp || ov.fp.length < 2) continue;
+        // Per-camera colour (hex) → alpha fills; overlapping cones stay
+        // distinguishable by colour + the dashed far face + apex number.
+        var _hexA = function (hex, a) { var n = parseInt(hex.slice(1), 16); return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')'; };
+        var _cc = ov.color || '#00f2fe';
         if (ov.surf && ov.surf.length) {
           // Mantle: one filled path (triangle fan apex → base ring), no
           // stroke, so no mesh edges show between the fan triangles.
           var sd = ov.surf.map(function (poly) {
             return 'M' + poly.map(function (p) { var s = project(p, theta); return s[0].toFixed(1) + ',' + s[1].toFixed(1); }).join(' L') + ' Z';
           }).join(' ');
-          body += '<path class="iso-cam-cone" d="' + sd + '" fill="rgba(0,242,254,0.05)" stroke="none" pointer-events="none"/>';
+          body += '<path class="iso-cam-cone" d="' + sd + '" fill="' + _hexA(_cc, 0.04) + '" stroke="none" pointer-events="none"/>';
         }
         if (ov.base && ov.base.length >= 3) {
-          // Base (deckel): the clipped base ellipse — closes the cone.
-          body += '<polygon class="iso-cam-cone" points="' + pp(ov.base) + '" fill="rgba(0,242,254,0.10)" stroke="rgba(0,242,254,0.55)" stroke-width="0.7" stroke-linejoin="round" pointer-events="none"/>';
+          // Far face (deckel): the clipped far rectangle — dashed so it
+          // reads as the far end of THIS camera, not as a wall.
+          body += '<polygon class="iso-cam-cone" points="' + pp(ov.base) + '" fill="' + _hexA(_cc, 0.08) + '" stroke="' + _hexA(_cc, 0.7) + '" stroke-width="0.7" stroke-dasharray="4 3" stroke-linejoin="round" pointer-events="none"/>';
         }
-        body += '<polygon class="iso-cam-cone" points="' + pp(ov.fp) + '" fill="rgba(0,242,254,0.10)" stroke="rgba(0,242,254,0.55)" stroke-width="0.7" stroke-linejoin="round" pointer-events="none"/>';
+        body += '<polygon class="iso-cam-cone" points="' + pp(ov.fp) + '" fill="' + _hexA(_cc, 0.07) + '" stroke="' + _hexA(_cc, 0.55) + '" stroke-width="0.7" stroke-linejoin="round" pointer-events="none"/>';
+        if (ov.apex) {
+          var _as = project(ov.apex, theta);
+          body += '<circle cx="' + _as[0].toFixed(1) + '" cy="' + _as[1].toFixed(1) + '" r="3.4" fill="' + _cc + '" stroke="#04080c" stroke-width="0.6" pointer-events="none"/>';
+          body += '<text x="' + _as[0].toFixed(1) + '" y="' + (_as[1] - 5.5).toFixed(1) + '" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="6" font-weight="600" fill="' + _cc + '" pointer-events="none">' + (ov.idx != null ? ov.idx + 1 : '') + '</text>';
+        }
       }
     }
     if (opts.devicePins && opts.devicePins.length) {
@@ -5351,7 +5361,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
       const spec = this._houseSpec();
       const garage = this._house3dGarage();
       const box = JARVIS3D.fixedBox({ floor: 'all', spec, plan, elements, garage, tilt: true });
-      return JARVIS3D.renderSVG({ theta: this._editorTheta, pitch: this._editorPitch == null ? 30 : this._editorPitch, floor: 'all', lit: this._house3dLit(), spec, plan, elements, garage, box, openings: this._house3dOpenings(), hideRoof: !!this._hideRoof, lights: this._house3dLights() });
+      return JARVIS3D.renderSVG({ theta: this._editorTheta, pitch: this._editorPitch == null ? 30 : this._editorPitch, floor: 'all', lit: this._house3dLit(), spec, plan, elements, garage, box, openings: this._house3dOpenings(), hideRoof: !!this._hideRoof, lights: this._house3dLights(), cameraCones: this._house3dCameraCones('all', this._getEditingCameras()) });
     } catch (e) { return '<div class="fp-3d-empty">3D preview</div>'; }
   }
   _refreshEditorPreview() {
@@ -5584,8 +5594,11 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
 
   // Vertical FOV from the horizontal FOV + 16:9 sensor aspect (same aspect math
   // the FOV help uses for the diagonal): tan(v/2) = tan(h/2) * 9/16.
-  _camVfov(hfov) {
-    return 2 * Math.atan(Math.tan((hfov * Math.PI / 180) / 2) * 9 / 16) * 180 / Math.PI;
+  _camVfov(hfov, aspectW, aspectH) {
+    // vfov from hfov via the sensor aspect (16:9 default — every listed sensor
+    // format is 16:9; 4:3 only when a manual quotes a diagonal, see FOV help).
+    const aw = isFinite(aspectW) && aspectW > 0 ? aspectW : 16, ah = isFinite(aspectH) && aspectH > 0 ? aspectH : 9;
+    return 2 * Math.atan(Math.tan((hfov * Math.PI / 180) / 2) * ah / aw) * 180 / Math.PI;
   }
 
   // 3D wall list (feet) for the given storeys, from the SAVED geometry: walls
@@ -5666,8 +5679,12 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
   // storey floor; outdoor cameras on the ground plane (z=0) against every
   // storey.
   // Returns { surf (side-surface triangles), base (clipped far perimeter), fp } in feet.
-  _house3dCameraCones(floor) {
-    const FT = 0.2, cams = this._getFloorCameras();
+  _house3dCameraCones(floor, camsSrc) {
+    const FT = 0.2, cams = camsSrc || this._getFloorCameras();
+    // Per-camera identity for the 3D overlay: distinct palette colour + index
+    // (numbered at the apex) so overlapping cones can be told apart.
+    const PALETTE = ['#ff5a5a', '#ffaa3c', '#00f2fe', '#7dffcd', '#b06aff', '#ff9d2e', '#5affbe', '#78b9d7', '#ff7a7a', '#4fd4e0'];
+    let coneIdx = 0;
     // Result depends only on cameras + saved plan + floor selection (not on
     // theta/pitch), so cache it — _renderHouse3d runs on every drag frame.
     const cacheKey = JSON.stringify(cams || {}) + '|' + JSON.stringify(this._getFloorPlan() || {}) + '|' + JSON.stringify(this._getFloorElements() || {}) + '|' + floor;
@@ -5692,7 +5709,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         // above the camera too, not just the floors below it.
         const storeys = indoor ? [fk] : ORDER.slice();
         const { walls, gaps } = this._house3dWalls3d(storeys);
-        const vfov = this._camVfov(hfov);
+        const _asp = (cam.fov_aspect || '16:9').split(':').map(Number);
+        const vfov = this._camVfov(hfov, _asp[0], _asp[1]);
         const N = Math.max(24, Math.round(hfov / 3));
         const a0 = (ang - hfov / 2) * Math.PI / 180, step = (hfov * Math.PI / 180) / N;
         const phiNear = Math.max(-89, Math.min(89, (tilt - vfov / 2) * Math.PI / 180));
@@ -5702,14 +5720,15 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         // flies off to the range cap and the cone looks like a wild sheet.
         const ceilClip = indoor ? ceilZ : Math.max.apply(null, ORDER.map(fk => JARVIS3D.planZ(fk)[1]));
         // Footprint: near + far boundary sweeps projected to the floor plane.
-        // Both sweeps use the same ceiling clip AND treat walls as 2D
-        // obstacles (wallZCheck=false), so the footprint stops at walls in
-        // the ground plane instead of flying over the roof into the next room.
+        // Both sweeps use the same ceiling clip AND the 3D wall z-check
+        // (wallZCheck=true), so a boundary ray passes OVER a low wall (the
+        // garage) instead of stopping at it in 2D — the ceiling plane still
+        // bounds the upper sweep, so nothing flies over the roof.
         const near = [], farFloor = [];
         for (let i = 0; i <= N; i++) {
           const th = a0 + i * step;
-          near.push(this._rayCast3d(apex, th, phiNear, walls, gaps, planeZ, rng * FT, ceilClip, false));
-          farFloor.push(this._rayCast3d(apex, th, phiFar, walls, gaps, planeZ, rng * FT, ceilClip, false));
+          near.push(this._rayCast3d(apex, th, phiNear, walls, gaps, planeZ, rng * FT, ceilClip, true));
+          farFloor.push(this._rayCast3d(apex, th, phiFar, walls, gaps, planeZ, rng * FT, ceilClip, true));
         }
         const fp = near.map(p => [p[0], p[1], planeZ + 0.1]).concat(farFloor.slice().reverse().map(p => [p[0], p[1], planeZ + 0.1]));
         // Frustum: a real camera FOV is a rectangular pyramid (HFOV × VFOV),
@@ -5755,7 +5774,8 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         edgePoints.forEach(function (pts) {
           for (let i = 0; i + 1 < pts.length; i++) tris.push([apex, pts[i], pts[i + 1]]);
         });
-        if (fp.length >= 2 && perimeter.length >= 4) out.push({ surf: tris, base: perimeter, fp });
+        if (fp.length >= 2 && perimeter.length >= 4) out.push({ surf: tris, base: perimeter, fp, color: PALETTE[coneIdx % PALETTE.length], idx: coneIdx, apex });
+        coneIdx++;
       });
     });
     const res = out.length ? out : null;
@@ -11383,7 +11403,7 @@ ${this._renderExcludedEntities(d)}
       const dEl = panel.querySelector('.cam-fh-diag'), aEl = panel.querySelector('.cam-fh-aspect');
       if (!dEl || !aEl) return;
       const parts = aEl.value.split(':').map(Number);
-      _fhApply(_fhCam(ci), this._camFovDiagToHorizontal(parseFloat(dEl.value), parts[0], parts[1]), 'diagonal');
+      _fhApply(_fhCam(ci), this._camFovDiagToHorizontal(parseFloat(dEl.value), parts[0], parts[1]), 'diagonal', { fov_aspect: aEl.value });
     }));
     this.shadowRoot.querySelectorAll('.cam-fh-default').forEach(b => b.addEventListener('click', () => {
       _fhApply(_fhCam(b.getAttribute('data-ci')), 100, 'default');

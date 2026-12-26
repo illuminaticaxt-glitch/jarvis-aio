@@ -1643,6 +1643,12 @@ const JARVIS3D = (function () {
           body += '<polygon class="iso-cam-cone" points="' + pp(ov.base) + '" fill="' + _hexA(_cc, 0.15) + '" stroke="' + _hexA(_cc, 0.85) + '" stroke-width="0.8" stroke-dasharray="4 3" stroke-linejoin="round" pointer-events="none"/>';
         }
         body += '<polygon class="iso-cam-cone" points="' + pp(ov.fp) + '" fill="' + _hexA(_cc, 0.22) + '" stroke="' + _hexA(_cc, 0.9) + '" stroke-width="1.0" stroke-linejoin="round" pointer-events="none"/>';
+        // Far semicircle at sight range: the horizontal arc at rng·FT, so
+        // the cone's far end reads as a semicircle at sight range, not as
+        // the straight far-rectangle edge past the house.
+        if (ov.arc && ov.arc.length >= 2) {
+          body += '<polyline class="iso-cam-cone" points="' + ov.arc.map(function (p) { var s = project(p, theta); return s[0].toFixed(1) + ',' + s[1].toFixed(1); }).join(' ') + '" fill="none" stroke="' + _hexA(_cc, 0.9) + '" stroke-width="1.0" stroke-linejoin="round" pointer-events="none"/>';
+        }
         // Side edges (apex → far-face corners): the cone's silhouette, so
         // it reads as a cone from the apex, not as a sheet past the house.
         if (ov.edges) ov.edges.forEach(function (pts) {
@@ -5737,6 +5743,18 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
           farFloor.push(this._rayCast3d(apex, th, phiFar, walls, gaps, planeZ, rng * FT, ceilClip, true));
         }
         const fp = near.map(p => [p[0], p[1], planeZ + 0.1]).concat(farFloor.slice().reverse().map(p => [p[0], p[1], planeZ + 0.1]));
+        // Far semicircle at sight range (the 3D form of the 2D cone arc): a
+        // horizontal sweep at phi=0, capped at rng·FT, against the same walls.
+        // Without it the cone has no arc at range at all — only the thin
+        // near/far ring (floor/ceiling plane) and the far rectangle, whose
+        // corners fly to √(h²+rH²) — so the far end read as a straight
+        // edge, not as a semicircle at sight range.
+        const arc = [];
+        for (let i = 0; i <= N; i++) {
+          const th = a0 + i * step;
+          const hit = this._rayCast3d(apex, th, 0, walls, gaps, planeZ, rng * FT, ceilClip, true);
+          arc.push([hit[0], hit[1], planeZ + 0.1]);
+        }
         // Frustum: a real camera FOV is a rectangular pyramid (HFOV × VFOV),
         // not a cone — the far face is a RECTANGLE at range h along the axis
         // (half-width rH = h·tan(hfov/2), half-height rV = h·tan(vfov/2)),
@@ -5780,7 +5798,7 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
         edgePoints.forEach(function (pts) {
           for (let i = 0; i + 1 < pts.length; i++) tris.push([apex, pts[i], pts[i + 1]]);
         });
-        if (fp.length >= 2 && perimeter.length >= 4) out.push({ surf: tris, base: perimeter, fp, color: PALETTE[coneIdx % PALETTE.length], idx: coneIdx, apex, edges: edgePoints });
+        if (fp.length >= 2 && perimeter.length >= 4) out.push({ surf: tris, base: perimeter, fp, color: PALETTE[coneIdx % PALETTE.length], idx: coneIdx, apex, edges: edgePoints, arc });
         coneIdx++;
       });
     });

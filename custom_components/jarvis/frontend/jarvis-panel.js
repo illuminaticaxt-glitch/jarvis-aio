@@ -1616,18 +1616,43 @@ const JARVIS3D = (function () {
       body += '<circle class="lamp-hit" data-room="' + esc(lp.room) + '" cx="' + lq[0].toFixed(1) + '" cy="' + lq[1].toFixed(1) + '" r="9" fill="transparent" pointer-events="all" style="cursor:help">'
             + '<title>' + esc((lp.names.length ? lp.names.length + (lp.names.length > 1 ? ' lights on' : ' light on') + ':\n• ' + lp.names.join('\n• ') : 'Lights on') + '\n(click for controls)') + '</title></circle>';
     }
-    // #676: Residence overlay — floor-plan camera coverage cones and device pins
-    // projected onto each item's storey floor plane, so they rotate WITH the model
-    // (fixed leader lines were retired because they can't anchor on a rotatable
-    // model). Coords arrive in feet; z comes from the storey's FLOOR_Z via _planZ.
-    var ov, k2, oz, opoly;
+    // #676 + step 2: Residence overlay — camera coverage frustums (3D near/far
+    // faces + side surfaces, computed in _house3dCameraCones from height/tilt/
+    // FOV) and device pins, all rotating WITH the model (fixed leader lines were
+    // retired because they can't anchor on a rotatable model). Coords in feet.
+    var ov, k2;
     if (opts.cameraCones && opts.cameraCones.length) {
       for (k2 = 0; k2 < opts.cameraCones.length; k2++) {
         ov = opts.cameraCones[k2];
-        if (!ov.pts || ov.pts.length < 2) continue;
-        oz = _planZ(ov.floor)[0] + 0.4;
-        opoly = ov.pts.map(function (p) { return [p[0], p[1], oz]; });
-        body += '<polygon class="iso-cam-cone" points="' + pp(opoly) + '" fill="rgba(0,242,254,0.10)" stroke="rgba(0,242,254,0.55)" stroke-width="0.7" stroke-linejoin="round" pointer-events="none"/>';
+        if (!ov.fp || ov.fp.length < 2) continue;
+        // Per-camera colour (hex) → alpha fills; overlapping cones stay
+        // distinguishable by colour + the dashed faces + apex number.
+        var _hexA = function (hex, a) { var n = parseInt(hex.slice(1), 16); return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')'; };
+        var _cc = ov.color || '#00f2fe';
+        if (ov.surf && ov.surf.length) {
+          // Side surfaces: one filled path of near→far quads, no stroke, so
+          // no mesh edges show between the quads.
+          var sd = ov.surf.map(function (poly) {
+            return 'M' + poly.map(function (p) { var s = project(p, theta); return s[0].toFixed(1) + ',' + s[1].toFixed(1); }).join(' L') + ' Z';
+          }).join(' ');
+          body += '<path class="iso-cam-cone" d="' + sd + '" fill="' + _hexA(_cc, 0.12) + '" stroke="none" pointer-events="none"/>';
+        }
+        if (ov.base && ov.base.length >= 3) {
+          // Far face: the clipped far rectangle — dashed so it reads as the
+          // far end of THIS camera, not as a wall.
+          body += '<polygon class="iso-cam-cone" points="' + pp(ov.base) + '" fill="' + _hexA(_cc, 0.15) + '" stroke="' + _hexA(_cc, 0.85) + '" stroke-width="0.8" stroke-dasharray="4 3" stroke-linejoin="round" pointer-events="none"/>';
+        }
+        if (ov.near && ov.near.length >= 3) {
+          // Near face: where the near sight field begins (anchored by focal
+          // length), so the frustum starts at the lens plane, not at a point.
+          body += '<polygon class="iso-cam-cone" points="' + pp(ov.near) + '" fill="' + _hexA(_cc, 0.10) + '" stroke="' + _hexA(_cc, 0.7) + '" stroke-width="0.7" stroke-dasharray="3 3" stroke-linejoin="round" pointer-events="none"/>';
+        }
+        body += '<polygon class="iso-cam-cone" points="' + pp(ov.fp) + '" fill="' + _hexA(_cc, 0.22) + '" stroke="' + _hexA(_cc, 0.9) + '" stroke-width="1.0" stroke-linejoin="round" pointer-events="none"/>';
+        if (ov.apex) {
+          var _as = project(ov.apex, theta);
+          body += '<circle cx="' + _as[0].toFixed(1) + '" cy="' + _as[1].toFixed(1) + '" r="3.4" fill="' + _cc + '" stroke="#04080c" stroke-width="0.6" pointer-events="none"/>';
+          body += '<text x="' + _as[0].toFixed(1) + '" y="' + (_as[1] - 5.5).toFixed(1) + '" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="6" font-weight="600" fill="' + _cc + '" pointer-events="none">' + (ov.idx != null ? ov.idx + 1 : '') + '</text>';
+        }
       }
     }
     if (opts.devicePins && opts.devicePins.length) {
@@ -1666,7 +1691,7 @@ const JARVIS3D = (function () {
     return [mnx - pad, mny - pad, (mxx - mnx) + 2 * pad, (mxy - mny) + 2 * pad];
   }
 
-  return { build: build, renderSVG: renderSVG, fixedBox: fixedBox, project: project, dims: { GW: GW, HW: HW, D: D, WALL: WALL, RIDGE: RIDGE } };
+  return { build: build, renderSVG: renderSVG, fixedBox: fixedBox, project: project, planZ: _planZ, dims: { GW: GW, HW: HW, D: D, WALL: WALL, RIDGE: RIDGE } };
 })();
 
 // Publish the geometry module as the header documents — window.JARVIS3D in the
@@ -6042,23 +6067,214 @@ dotLabel.textContent = lightBtn.classList.contains("adl")
     return out.length ? out : null;
   }
 
-  // #676: camera coverage cones for the 3D overlay — each floor_plan_cameras entry
-  // ray-cast against the SAVED floor geometry (so the cone is clipped by walls the
-  // same way the 2D editor clips it), then converted to feet and placed on the
-  // storey floor plane by renderSVG.
-  _house3dCameraCones(floor) {
-    const FT = 0.2, cams = this._getFloorCameras(), out = [];
+  // Vertical FOV from the horizontal FOV + sensor aspect (16:9 default — every
+  // listed sensor format is 16:9; 4:3 only when a manual quotes a diagonal).
+  _camVfov(hfov, aspectW, aspectH) {
+    const aw = isFinite(aspectW) && aspectW > 0 ? aspectW : 16, ah = isFinite(aspectH) && aspectH > 0 ? aspectH : 9;
+    return 2 * Math.atan(Math.tan((hfov * Math.PI / 180) / 2) * ah / aw) * 180 / Math.PI;
+  }
+
+  // Near-plane distance along the axis, anchored by focal length: a standard
+  // 2.8 mm lens starts its near sight field at ~1 m (3.28 ft); longer lenses
+  // start farther out, linearly. No focal info → the 2.8 mm default.
+  _camNearDistFt(cam) {
+    const f = cam && cam.fov_lens;
+    return (isFinite(f) && f > 0) ? Math.min(10, Math.max(1, 3.28 * f / 2.8)) : 3.28;
+  }
+
+  // 3D wall list (feet) for the given storeys, from the SAVED geometry: walls
+  // are vertical segments from the storey floor to its ceiling (_planZ), and
+  // door/window openings pass rays whose z is inside the opening (door:
+  // floor..+7ft, window: floor+3..+7ft) — the 3D analogue of the 2D gaps.
+  // Cached by plan fingerprint: _renderHouse3d runs on every drag frame, so
+  // rebuilding this per camera per frame froze the view.
+  _house3dWalls3d(storeys) {
+    const planKey = JSON.stringify(this._getFloorPlan() || {}) + '|' + JSON.stringify(this._getFloorElements() || {});
+    const cacheKey = planKey + '|' + (storeys || []).join(',');
+    if (!this._walls3dCache) this._walls3dCache = {};
+    if (this._walls3dCache[cacheKey]) return this._walls3dCache[cacheKey];
+    const FT = 0.2, walls = [], gaps = [];
+    (storeys || []).forEach(fk => {
+      const zr = JARVIS3D.planZ(fk);
+      const geo = this._planGeometrySaved(fk === 'b' ? 'bsmt' : fk);
+      (geo.walls || []).forEach(w => walls.push({ x0: w.x0 * FT, y0: w.y0 * FT, x1: w.x1 * FT, y1: w.y1 * FT, z0: zr[0], z1: zr[1] }));
+      (geo.gaps || []).forEach(g => gaps.push({ x0: g.x0 * FT, y0: g.y0 * FT, x1: g.x1 * FT, y1: g.y1 * FT, z0: zr[0] + (g.kind === 'window' ? 3 : 0), z1: zr[0] + 7 }));
+    });
+    const res = { walls, gaps };
+    this._walls3dCache[cacheKey] = res;
+    return res;
+  }
+
+  // 3D ray from apex in direction (theta horizontal, phi vertical, radians) to
+  // the first obstruction: a wall (within its z-range, skipping openings), the
+  // footprint plane (planeZ), or the range cap (horizontal distance rangeFt).
+  // Returns the 3D hit point in feet — the 3D form of _rayCast.
+  // wallZCheck=false: treat walls as 2D obstacles (ignore their z-range).
+  // noPlanes=true: ignore ground/ceiling planes (target point already slab-clipped).
+  _rayCast3d(apex, theta, phi, walls, gaps, planeZ, rangeFt, ceilZ, wallZCheck, noPlanes) {
+    const cf = Math.cos(phi), sf = Math.sin(phi);
+    const d = [cf * Math.cos(theta), cf * Math.sin(theta), sf];
+    const tMax = rangeFt / Math.max(cf, 0.05);
+    let best = tMax;
+    if (!noPlanes && sf < -0.001) { // footprint plane (only when the ray goes down)
+      const t = (planeZ - apex[2]) / sf;
+      if (t > 0.05 && t < best) best = t;
+    }
+    if (!noPlanes && sf > 0.001 && ceilZ != null) { // ceiling plane (only when the ray goes up)
+      const t = (ceilZ - apex[2]) / sf;
+      if (t > 0.05 && t < best) best = t;
+    }
+    const ex = apex[0] + tMax * cf * Math.cos(theta), ey = apex[1] + tMax * cf * Math.sin(theta);
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      const ip = this._segIntersect(apex[0], apex[1], ex, ey, w.x0, w.y0, w.x1, w.y1);
+      if (!ip) continue;
+      const t = Math.hypot(ip.x - apex[0], ip.y - apex[1]) / Math.max(cf, 0.05);
+      if (t <= 0.05 || t >= best) continue;
+      const z = apex[2] + t * sf;
+      if (wallZCheck !== false && (z < w.z0 || z > w.z1)) continue;
+      let inOpening = false; // door/window: pass through inside the opening's z-range
+      for (let gi = 0; gi < gaps.length; gi++) {
+        const g = gaps[gi];
+        if (ip.x >= Math.min(g.x0, g.x1) - 0.5 && ip.x <= Math.max(g.x0, g.x1) + 0.5 &&
+            ip.y >= Math.min(g.y0, g.y1) - 0.5 && ip.y <= Math.max(g.y0, g.y1) + 0.5 &&
+            z >= g.z0 && z <= g.z1) { inOpening = true; break; }
+      }
+      if (inOpening) continue;
+      best = t;
+    }
+    return [apex[0] + best * d[0], apex[1] + best * d[1], apex[2] + best * d[2]];
+  }
+
+  // #676 + step 2: camera coverage frustums for the 3D overlay. A real camera
+  // FOV is a rectangular pyramid (HFOV × VFOV), not a cone: apex at floorZ +
+  // height (clamped under the ceiling), axis from aim + tilt, and a rectangular
+  // far face at range h along the axis (half-width rH = h·tan(hfov/2),
+  // half-height rV = h·tan(vfov/2)) — like the JVSG/mint.gg lens calculators.
+  // The near sight field is anchored at a NEAR face at dNear along the axis
+  // (from focal length, see _camNearDistFt), so the frustum starts at the
+  // lens plane instead of collapsing to the apex point. Every perimeter point
+  // of BOTH faces is raycast from the apex against the saved walls (z-checked,
+  // openings pass), so no surface edge goes through a wall. The side surfaces
+  // are quads between corresponding near/far samples — each radial edge lies
+  // on one apex ray, so it is wall-safe by construction. The footprint is the
+  // FOV wedge's ground section (lower/upper boundary rays, wall-clipped).
+  // Returns { surf (near→far quads), base (far perimeter), near, fp } in feet.
+  _house3dCameraCones(floor, camsSrc) {
+    const FT = 0.2, cams = camsSrc || this._getFloorCameras();
+    // Per-camera identity for the 3D overlay: distinct palette colour + index
+    // (numbered at the apex) so overlapping cones can be told apart.
+    const PALETTE = ['#ff5a5a', '#ffaa3c', '#00f2fe', '#7dffcd', '#b06aff', '#ff9d2e', '#5affbe', '#78b9d7', '#ff7a7a', '#4fd4e0'];
+    let coneIdx = 0;
+    // Result depends only on cameras + saved plan + floor selection (not on
+    // theta/pitch), so cache it — _renderHouse3d runs on every drag frame.
+    const cacheKey = JSON.stringify(cams || {}) + '|' + JSON.stringify(this._getFloorPlan() || {}) + '|' + JSON.stringify(this._getFloorElements() || {}) + '|' + floor;
+    if (this._cones3dCache && this._cones3dCache.key === cacheKey) return this._cones3dCache.res;
+    const out = [];
+    const ORDER = ['b', '1f', '2f', 'attic'];
     Object.keys(cams || {}).forEach(fk => {
       const mk = fk === 'bsmt' ? 'b' : fk;
       if (floor && floor !== 'all' && mk !== floor) return;
-      const geo = this._planGeometrySaved(fk);
+      const zr = JARVIS3D.planZ(fk), floorZ = zr[0], ceilZ = zr[1];
       (cams[fk] || []).forEach(cam => {
         if (!cam || cam.x == null || cam.y == null) return;
-        const pts = this._conePointsEditor(cam, geo).map(p => [p[0] * FT, p[1] * FT]);
-        if (pts.length >= 2) out.push({ pts, floor: fk });
+        const ang = cam.angle != null ? cam.angle : 270;
+        const hfov = cam.fov != null ? cam.fov : 90;
+        const rng = Math.max(cam.range != null ? cam.range : 55, 5);
+        const tilt = Math.max(-60, Math.min(30, cam.tilt != null ? cam.tilt : 0));
+        const hFt = (cam.height != null ? cam.height : 43) * FT;
+        const apex = [cam.x * FT, cam.y * FT, Math.max(floorZ + 0.2, Math.min(floorZ + hFt, ceilZ - 0.2))];
+        const indoor = cam.indoor !== false;
+        const planeZ = indoor ? floorZ : 0;
+        // Outdoor: ALL storeys — rays going up must be blocked by the floors
+        // above the camera too, not just the floors below it.
+        const storeys = indoor ? [fk] : ORDER.slice();
+        const { walls, gaps } = this._house3dWalls3d(storeys);
+        const _asp = (cam.fov_aspect || '16:9').split(':').map(Number);
+        const vfov = this._camVfov(hfov, _asp[0], _asp[1]);
+        // Indoor: bound by the room ceiling. Outdoor: bound by the topmost
+        // storey's ceiling (roof plane) — otherwise the upper boundary ray
+        // flies off to the range cap and the cone looks like a wild sheet.
+        const ceilClip = indoor ? ceilZ : Math.max.apply(null, ORDER.map(fk => JARVIS3D.planZ(fk)[1]));
+        const angRad = ang * Math.PI / 180, tiltRad = tilt * Math.PI / 180;
+        const axis = [Math.cos(tiltRad) * Math.cos(angRad), Math.cos(tiltRad) * Math.sin(angRad), Math.sin(tiltRad)];
+        const u = [-Math.sin(angRad), Math.cos(angRad), 0]; // horizontal, ⊥ axis
+        const v = [axis[1] * u[2] - axis[2] * u[1], axis[2] * u[0] - axis[0] * u[2], axis[0] * u[1] - axis[1] * u[0]]; // axis × u
+        const hLen = rng * FT;
+        const dNear = Math.min(this._camNearDistFt(cam), hLen * 0.5);
+        // Rectangle face at distance d along the axis: center C + su·rH·u + sv·rV·v.
+        const rectAt = function (d) {
+          const rH = d * Math.tan(hfov / 2 * Math.PI / 180), rV = d * Math.tan(vfov / 2 * Math.PI / 180);
+          const C = [apex[0] + axis[0] * d, apex[1] + axis[1] * d, apex[2] + axis[2] * d];
+          return function (su, sv) { return [C[0] + su * rH * u[0] + sv * rV * v[0], C[1] + su * rH * u[1] + sv * rV * v[1], C[2] + su * rH * u[2] + sv * rV * v[2]]; };
+        };
+        const NH = Math.max(8, Math.round(hfov / 2)), NV = Math.max(4, Math.round(vfov / 2));
+        // Perimeter edges in order: top (TL→TR), right (TR→BR), bottom (BR→BL), left (BL→TL).
+        const edgeDefs = [
+          { a: [-1, 1], b: [1, 1], n: NH },
+          { a: [1, 1], b: [1, -1], n: NV },
+          { a: [1, -1], b: [-1, -1], n: NH },
+          { a: [-1, -1], b: [-1, 1], n: NV }
+        ];
+        // Sample one face's perimeter, slab-clamping each sample along its
+        // edge (face = rectangle ∩ slab) and raycasting it from the apex
+        // against walls only (noPlanes). Returns per-edge sample lists (same
+        // counts for near/far, so side quads pair by index).
+        const sampleFace = function (d) {
+          const corner = rectAt(d);
+          return edgeDefs.map(function (e) {
+            const A = corner(e.a[0], e.a[1]), B = corner(e.b[0], e.b[1]);
+            const pts = [];
+            for (let k = 0; k <= e.n; k++) {
+              let t = k / e.n;
+              let P = [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, A[2] + (B[2] - A[2]) * t];
+              const dz = B[2] - A[2];
+              if (dz !== 0 && P[2] > ceilClip) t = Math.min(1, Math.max(0, (ceilClip - A[2]) / dz));
+              else if (dz !== 0 && P[2] < planeZ) t = Math.min(1, Math.max(0, (planeZ - A[2]) / dz));
+              P = [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, A[2] + (B[2] - A[2]) * t];
+              const dx = P[0] - apex[0], dy = P[1] - apex[1], dzp = P[2] - apex[2];
+              pts.push(this._rayCast3d(apex, Math.atan2(dy, dx), Math.atan2(dzp, Math.hypot(dx, dy)), walls, gaps, planeZ, Math.hypot(dx, dy), ceilClip, undefined, true));
+            }
+            return pts;
+          }, this);
+        };
+        const nearEdges = sampleFace.call(this, dNear);
+        const farEdges = sampleFace.call(this, hLen);
+        // Side surfaces: quads near[k] → near[k+1] → far[k+1] → far[k].
+        const surf = [];
+        for (let ei = 0; ei < 4; ei++) {
+          const ne = nearEdges[ei], fe = farEdges[ei];
+          for (let k = 0; k + 1 < ne.length; k++) {
+            if (ne[k] && ne[k + 1] && fe[k] && fe[k + 1]) surf.push([ne[k], ne[k + 1], fe[k + 1], fe[k]]);
+          }
+        }
+        // Face polygons in loop order (skip duplicate shared corners).
+        const faceLoop = function (edges) {
+          const pts = [];
+          edges.forEach(function (e, i) { e.forEach(function (p, k) { if (k > 0 || i === 0) pts.push(p); }); });
+          return pts;
+        };
+        // Footprint: FOV wedge's ground section — lower + upper boundary rays
+        // swept across hfov, wall-clipped, projected to the floor plane.
+        const N = Math.max(24, Math.round(hfov / 3));
+        const a0 = (ang - hfov / 2) * Math.PI / 180, step = (hfov * Math.PI / 180) / N;
+        const phiNear = Math.max(-89, Math.min(89, (tilt - vfov / 2) * Math.PI / 180));
+        const phiFar = Math.max(-89, Math.min(89, (tilt + vfov / 2) * Math.PI / 180));
+        const loArc = [], hiArc = [];
+        for (let i = 0; i <= N; i++) {
+          const th = a0 + i * step;
+          loArc.push(this._rayCast3d(apex, th, phiNear, walls, gaps, planeZ, hLen, null, true));
+          hiArc.push(this._rayCast3d(apex, th, phiFar, walls, gaps, planeZ, hLen, null, true));
+        }
+        const fp = loArc.map(p => [p[0], p[1], planeZ + 0.1]).concat(hiArc.slice().reverse().map(p => [p[0], p[1], planeZ + 0.1]));
+        const base = faceLoop(farEdges), near = faceLoop(nearEdges);
+        if (fp.length >= 2 && base.length >= 3 && near.length >= 3) out.push({ surf, base, near, fp, color: PALETTE[coneIdx % PALETTE.length], idx: coneIdx, apex });
+        coneIdx++;
       });
     });
-    return out.length ? out : null;
+    const res = out.length ? out : null;
+    this._cones3dCache = { key: cacheKey, res };
+    return res;
   }
 
   // Cone as an explicit point fan (apex + arc), clipped by walls via _rayCast —

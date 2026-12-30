@@ -1373,6 +1373,15 @@ const JARVIS3D = (function () {
     if (floor !== 'all') {
       var pf = _planFloorKey(plan, floor);
       draw(pf);
+      // Ground-level outdoor zones (Außenbereiche) stay visible as faded,
+      // dashed outlines on z=0 when viewing any other storey — context
+      // instead of dropping them with the floor filter.
+      if (pf !== '1f') {
+        (plan['1f'] || []).forEach(function (r) {
+          if (r.type !== 'outdoor') return;
+          F(L, _roomCorners(r).map(function (p) { return [p[0], p[1], 0]; }), 'rgba(0,242,254,0.05)', 'rgba(0,242,254,0.35)', 0.7, { dash: '4 3' });
+        });
+      }
       // upper storeys: show the explicit roofs as a see-through ghost (#attic-floor)
       ((opts.openings || {})[pf] || []).forEach(function (o) { drawOpening(L, GL, o, _openingRoomState(plan[pf], o, stOf, opts.lights)); });
       if ((pf === '2f' || pf === 'attic') && (plan.roof || []).length && !opts.hideRoof) {
@@ -1592,7 +1601,7 @@ const JARVIS3D = (function () {
     for (i = 0; i < faces.length; i++) {
       var fc = faces[i], closed = fc.f !== 'none';
       body += '<poly' + (closed ? 'gon' : 'line') + ' points="' + pp(fc.p) + '"' + (fc.cls ? ' class="' + fc.cls + '"' : '')
-            + ' fill="' + (closed ? fc.f : 'none') + '" stroke="' + fc.s + '" stroke-width="' + fc.w + '" stroke-linejoin="round" stroke-linecap="round"/>';
+            + ' fill="' + (closed ? fc.f : 'none') + '" stroke="' + fc.s + '" stroke-width="' + fc.w + '" stroke-linejoin="round" stroke-linecap="round"' + (fc.dash ? ' stroke-dasharray="' + fc.dash + '"' : '') + '/>';
     }
     // room labels + occupancy pulses (upright, drawn on top)
     for (i = 0; i < labels.length; i++) {

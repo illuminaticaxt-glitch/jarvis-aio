@@ -117,6 +117,10 @@ jobs:
         run: |
           node --check custom_components/jarvis/frontend/jarvis-panel.js
           node --check custom_components/jarvis/frontend/jarvis-kiosk.js
+      - name: 3D outdoor-ghost unit test (synthetic, household-agnostic)
+        # Ground-level outdoor zones must show as faded dashed outlines in
+        # upper-storey views only.
+        run: node tests/unit/cam-3d-outdoor-ghost.test.js
       - name: Panel & kiosk smoke tests
         run: |
           mkdir -p /tmp/jsdomtest && cd /tmp/jsdomtest
